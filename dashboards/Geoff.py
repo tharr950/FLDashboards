@@ -373,7 +373,7 @@ def load_archivable_unscheduled():
         join dw.students on dw.enrollments.enrollee_id = dw.students.id
         join dw.users student_users on dw.students.user_id = student_users.id
         join dw.brands on dw.courses.brand_id = dw.brands.id
-        where 1=1 and dw.courses.brand_id in (2,37,41,42,43,47)
+        where 1=1 and dw.courses.brand_id in (2,36,41,42,43,47)
         group by 1,2,3,4,5,6,7)
         select dw.tutoring_histories.tutor_id as tutor_id,
         tutor_users.first_name||' '||tutor_users.last_name AS tutor_name,
@@ -398,7 +398,7 @@ def load_archivable_unscheduled():
         LEFT JOIN dw.enrollments ON dw.enrollments.id = dw.tutoring_histories.enrollment_id
         LEFT JOIN dw.sessions ON (dw.sessions.course_id = dw.enrollments.course_id)
              AND (dw.sessions.supervisor_id = dw.employees.id)
-        LEFT JOIN cte_courses ON dw.enrollments.course_id = cte_courses.course_id
+        JOIN cte_courses ON dw.enrollments.course_id = cte_courses.course_id
         where 1=1 and dw.tutoring_histories.active = true
         AND dw.employees.end_date IS NULL
         AND dw.team_members.member_type = 'Employee'

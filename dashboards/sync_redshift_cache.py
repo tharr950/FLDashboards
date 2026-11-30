@@ -95,7 +95,7 @@ QUERIES = {
             JOIN dw.students ON dw.enrollments.enrollee_id = dw.students.id
             JOIN dw.users student_users ON dw.students.user_id = student_users.id
             JOIN dw.brands ON dw.courses.brand_id = dw.brands.id
-            WHERE dw.courses.brand_id IN (2,41,42,43,47,48)
+            WHERE dw.courses.brand_id IN (2,36,41,42,43,47)
             GROUP BY 1,2,3,4,5,6,7
         )
         SELECT dw.tutoring_histories.tutor_id AS tutor_id,
@@ -130,7 +130,7 @@ QUERIES = {
         LEFT JOIN dw.enrollments ON dw.enrollments.id = dw.tutoring_histories.enrollment_id
         LEFT JOIN dw.sessions ON dw.sessions.course_id = dw.enrollments.course_id
             AND dw.sessions.supervisor_id = dw.employees.id
-        LEFT JOIN cte_courses ON dw.enrollments.course_id = cte_courses.course_id
+        JOIN cte_courses ON dw.enrollments.course_id = cte_courses.course_id
         WHERE dw.tutoring_histories.active = TRUE
           AND dw.employees.end_date IS NULL
           AND dw.team_members.member_type = 'Employee'
