@@ -517,7 +517,9 @@ QUERIES = {
                  AND (has_ela_section  = 1 OR has_whole_test = 1) THEN 'Full Test Prep'
                 WHEN (has_math_section = 1 OR has_whole_test = 1) THEN 'Math Only Test Prep'
                 WHEN (has_ela_section  = 1 OR has_whole_test = 1) THEN 'ELA Only Test Prep'
-                WHEN has_any_test_prep = 1                       THEN 'Test Prep (other)'
+                -- Test Prep certs that are neither Math nor ELA (entrance exams such
+                -- as HSPT and the ISEE levels) count as Academics Only, not their own
+                -- bucket. has_any_test_prep is kept as a column for reference.
                 ELSE 'Academics Only'
             END AS cert_category
         FROM agg
