@@ -468,6 +468,62 @@ QUERIES = {
         ORDER BY faculty_leader, tutor_tier, tutor
         """
     ),
+    # One row per active tutor: which test prep certifications they hold and the
+    # resulting category. NOT date-filtered -- ar_skills only keeps skills created
+    # since 2025-01-01, which leaves 8 long-tenured tutors with no rows at all and
+    # would label them as having no certifications.
+    # Certifications come at two granularities: the older scheme certified the whole
+    # test (SAT, ACT, PSAT/NMSQT), which covers both halves, so a whole-test cert
+    # counts as Math AND ELA. ACT Science counts as test prep but does not decide
+    # the Math/ELA split.
+    "tutor_cert_category": (
+        "data/cache/tutor_cert_category.csv",
+        """
+        WITH certs AS (
+            SELECT e.id AS emp_id,
+                u.first_name||' '||u.last_name AS tutor_name,
+                s.name AS subject,
+                c.name AS category
+            FROM dw.skills sk
+            JOIN dw.employees e  ON e.id = sk.tutor_id
+            JOIN dw.users u      ON u.id = e.user_id
+            JOIN dw.subjects s   ON s.id = sk.subject_id
+            JOIN dw.categories c ON c.id = s.category_id
+            WHERE e.end_date IS NULL
+              AND e.delivery_target > 0
+        ),
+        agg AS (
+            SELECT emp_id, tutor_name,
+                MAX(CASE WHEN subject IN ('SAT Math','ACT Math','PSAT/NMSQT Math')
+                         THEN 1 ELSE 0 END) AS has_math_section,
+                MAX(CASE WHEN subject IN ('SAT Reading and Writing','ACT English',
+                                          'ACT Reading','PSAT/NMSQT Reading and Writing')
+                         THEN 1 ELSE 0 END) AS has_ela_section,
+                MAX(CASE WHEN subject IN ('SAT','Digital SAT','Paper SAT','ACT','Digital ACT',
+                                          'PSAT/NMSQT','Paper PSAT/NMSQT','PSAT 8/9',
+                                          'Paper PSAT 8/9')
+                         THEN 1 ELSE 0 END) AS has_whole_test,
+                MAX(CASE WHEN subject = 'ACT Science' THEN 1 ELSE 0 END) AS has_act_science,
+                MAX(CASE WHEN category = 'Test Prep' THEN 1 ELSE 0 END) AS has_any_test_prep,
+                COUNT(DISTINCT CASE WHEN category = 'Test Prep' THEN subject END) AS test_prep_subjects
+            FROM certs
+            GROUP BY 1,2
+        )
+        SELECT emp_id, tutor_name,
+            has_math_section, has_ela_section, has_whole_test, has_act_science,
+            has_any_test_prep, test_prep_subjects,
+            CASE
+                WHEN (has_math_section = 1 OR has_whole_test = 1)
+                 AND (has_ela_section  = 1 OR has_whole_test = 1) THEN 'Full Test Prep'
+                WHEN (has_math_section = 1 OR has_whole_test = 1) THEN 'Math Only Test Prep'
+                WHEN (has_ela_section  = 1 OR has_whole_test = 1) THEN 'ELA Only Test Prep'
+                WHEN has_any_test_prep = 1                       THEN 'Test Prep (other)'
+                ELSE 'Academics Only'
+            END AS cert_category
+        FROM agg
+        ORDER BY tutor_name
+        """
+    ),
 }
 
 def main():

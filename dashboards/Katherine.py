@@ -1231,6 +1231,19 @@ def load_study_areas():
         conn.close()
 
 @st.cache_data(ttl=3600)
+def load_tutor_cert_category():
+    """Test prep certification category per tutor.
+
+    Built by sync_redshift_cache.py from dw.skills with NO date filter (ar_skills
+    only keeps skills created since 2025-01-01, which leaves long-tenured tutors
+    with no rows at all).  Whole-test certifications (SAT / ACT / PSAT) cover both
+    halves and so count as Math AND ELA; ACT Science counts as test prep but does
+    not decide the Math/ELA split.
+    """
+    return _gh_read_cache("data/cache/tutor_cert_category.csv")
+
+
+@st.cache_data(ttl=3600)
 def load_featured_tutors():
     """Load currently featured tutors from Redshift."""
     conn = get_redshift_connection()
@@ -4620,6 +4633,42 @@ def render_app(config):
             st.stop()
 
         st.markdown(f"## {profile_tutor}")
+
+        # BUC-only marker + test prep certification category
+        try:
+            _pills = []
+            _buc_df = load_buc_rates()
+            if not _buc_df.empty and "buc_tag" in _buc_df.columns:
+                _brow = _buc_df[_buc_df["tutor"] == profile_tutor]
+                if not _brow.empty and str(_brow["buc_tag"].iloc[0]).strip() in ("1", "1.0"):
+                    _pills.append(("BUC Only", "#1565c0"))
+
+            _cc_df = load_tutor_cert_category()
+            if not _cc_df.empty:
+                _crow = _cc_df[_cc_df["tutor_name"] == profile_tutor]
+                if _crow.empty:
+                    _pills.append(("No certifications on file", "#757575"))
+                else:
+                    _cat = str(_crow["cert_category"].iloc[0])
+                    _pills.append((_cat, {
+                        "Full Test Prep":      "#2e7d32",
+                        "Math Only Test Prep": "#6a1b9a",
+                        "ELA Only Test Prep":  "#ad1457",
+                        "Test Prep (other)":   "#ef6c00",
+                        "Academics Only":      "#455a64",
+                    }.get(_cat, "#455a64")))
+
+            if _pills:
+                st.markdown(
+                    "<div style='display:flex; flex-wrap:wrap; gap:8px; margin:-4px 0 12px;'>"
+                    + "".join(
+                        f"<span style='background:{_c}1a; color:{_c}; border:1px solid {_c}66; "
+                        f"border-radius:999px; padding:4px 12px; font-size:0.85rem; "
+                        f"font-weight:600;'>{_t}</span>"
+                        for _t, _c in _pills)
+                    + "</div>", unsafe_allow_html=True)
+        except Exception:
+            pass
 
         # Featured badge
         try:
