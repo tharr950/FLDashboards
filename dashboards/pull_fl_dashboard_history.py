@@ -121,7 +121,9 @@ PARENT_VIDEOS_SKIP_MOST_RECENT = 0
 # constant to last_n_weeks_excluding_most_recent(), so it was silently
 # ignored and progress never skipped its most recent week. Now wired in.
 # Check the two "using weeks" log lines match on every run.
-PROGRESS_UPDATE_SKIP_MOST_RECENT = 1
+# 2026-12-06 run (period 11/1-11/28): both history files end on the week of 11/22, a completed week of the period,
+# so skip=0 for both gives 11/1-11/22 on each metric. Reset both to 1 on a normal-cadence run.
+PROGRESS_UPDATE_SKIP_MOST_RECENT = 0
 
 
 def last_n_weeks_excluding_most_recent(all_weeks, n_weeks=N_WEEKS, skip=0):
