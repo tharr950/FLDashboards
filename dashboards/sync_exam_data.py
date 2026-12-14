@@ -184,7 +184,8 @@ QUERY = """
             MAX(cte_sessions.remaining_hours) AS remaining_hours
         FROM cte_sessions
         WHERE cte_sessions.starts_at < CURRENT_DATE()
-          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356)
+          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356,
+                                          383,384,385,386,387,388,389,390)
           AND cte_sessions.hours > 0
           AND cte_sessions.attendances_attended_count > 0
         GROUP BY student_id, tutor_id
@@ -206,7 +207,8 @@ QUERY = """
         WHERE cte_sessions.starts_at >= CURRENT_DATE() - INTERVAL 46 DAY
           AND cte_sessions.starts_at < CURRENT_DATE()
           AND cte_sessions.attendances_attended_count > 0
-          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356)
+          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356,
+                                          383,384,385,386,387,388,389,390)
           AND cte_sessions.hours > 0
         GROUP BY student_id, tutor_id, brand_id
     ),
@@ -233,7 +235,8 @@ QUERY = """
         WHERE cte_sessions.starts_at >= CURRENT_DATE() - INTERVAL 46 DAY
           AND cte_sessions.starts_at < CURRENT_DATE()
           AND cte_sessions.attendances_attended_count > 0
-          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356)
+          AND cte_sessions.subject_id IN (43,316,342,195,50,51,315,356,
+                                          383,384,385,386,387,388,389,390)
           AND cte_sessions.hours > 0
         GROUP BY student_id, tutor_id
     )
