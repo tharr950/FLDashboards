@@ -10371,6 +10371,10 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
             "are removed in Orbit, so they are not counted here."
         )
 
+        # Orbit contact log for the course the trigger sits on -- the view showing
+        # what was actually sent to the family.
+        _ORBIT_CONTACT_URL = "https://admin.revolutionprep.com/courses/{cid}/contact"
+
         _ns_all = load_noshow_triggers()
         if _ns_all.empty:
             st.info("No no-show data available.")
@@ -10444,15 +10448,22 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
                     _t["Outreach"] = _t["outreach_types"].replace("", "— none —")
                     _t["Days"] = _t["days_to_outreach"].apply(
                         lambda x: "" if pd.isna(x) else f"{int(x)}")
+                    _t["Contact Log"] = _t["course_id"].apply(
+                        lambda c: _ORBIT_CONTACT_URL.format(cid=int(c)) if pd.notna(c) else None)
                     st.markdown(f"### {len(_t):,} trigger(s)")
                     st.dataframe(
-                        _t[["Date", "student", "tutor", "trigger_type",
+                        _t[["Date", "student", "Contact Log", "tutor", "trigger_type",
                             "missed_last_30d", "Outreach", "Days"]]
                           .rename(columns={"student": "Student", "tutor": "Tutor",
                                            "trigger_type": "Trigger",
                                            "missed_last_30d": "Missed in 30d",
                                            "Days": "Days to Outreach"}),
-                        use_container_width=True, hide_index=True, height=460)
+                        use_container_width=True, hide_index=True, height=460,
+                        column_config={
+                            "Contact Log": st.column_config.LinkColumn(
+                                "Contact Log", display_text="Open",
+                                help="Orbit contact log for this course"),
+                        })
 
                     with st.expander("What outreach followed these triggers?", expanded=False):
                         _kinds = (_v["outreach_types"].replace("", "— none —")
