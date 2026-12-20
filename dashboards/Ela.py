@@ -1295,20 +1295,37 @@ def load_self_study(start_date, end_date, faculty_leader):
 
 @st.cache_data(ttl=3600)
 def load_noshow_triggers():
-    """Repeat no-show policy triggers, built by sync_redshift_cache.py.
+    """Repeat no-show policy triggers, built by sync_redshift_cache.py (daily 3am).
 
     A trigger is two consecutive missed sessions, or three within 30 days, for one
     student, in the policy brands (Private / Academics / Back-Up Care / School-Pay
-    Private).  tutor_reached_out is TRUE when that tutor logged a Parent or Progress
-    Update on that course within 7 days of the trigger -- it cannot see email sent
-    outside Orbit, so treat it as a floor, not an exact compliance rate.
+    Private).  outreach_types lists WHICH contact kinds that tutor logged on that
+    course within 7 days -- Parent Update, Progress Update, General Outreach, Email
+    or Note.  Email sent outside Orbit is invisible here, so outreach is a floor.
     """
     df = _gh_read_cache("data/cache/noshow_triggers.csv")
     if df is None or df.empty:
         return pd.DataFrame()
-    df["trigger_date"] = pd.to_datetime(df["trigger_date"], errors="coerce")
-    df["tutor_reached_out"] = pd.to_numeric(df["tutor_reached_out"], errors="coerce").fillna(0).astype(int)
-    df["missed_last_30d"] = pd.to_numeric(df["missed_last_30d"], errors="coerce")
+    # Tolerate an older cache: a stale CSV must degrade, not crash every page.
+    for _c in ("outreach_count", "missed_last_30d", "days_to_outreach"):
+        if _c not in df.columns:
+            df[_c] = pd.NA
+    if "outreach_types" not in df.columns:
+        # pre-v2 cache carried only a boolean
+        if "tutor_reached_out" in df.columns:
+            df["outreach_types"] = pd.to_numeric(
+                df["tutor_reached_out"], errors="coerce").fillna(0).map(
+                {1: "logged (kind not recorded)", 0: ""})
+            df["outreach_count"] = pd.to_numeric(
+                df["tutor_reached_out"], errors="coerce").fillna(0)
+        else:
+            df["outreach_types"] = ""
+    df["trigger_date"]     = pd.to_datetime(df["trigger_date"], errors="coerce")
+    df["outreach_count"]   = pd.to_numeric(df["outreach_count"], errors="coerce").fillna(0).astype(int)
+    df["missed_last_30d"]  = pd.to_numeric(df["missed_last_30d"], errors="coerce")
+    df["days_to_outreach"] = pd.to_numeric(df["days_to_outreach"], errors="coerce")
+    df["outreach_types"]   = df["outreach_types"].fillna("")
+    df["reached_out"]      = df["outreach_count"] > 0
     return df
 
 
@@ -10366,51 +10383,91 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
             if _ns.empty:
                 st.info("No policy triggers for your team.")
             else:
-                c1, c2, c3 = st.columns([1, 1, 1.2])
-                with c1:
-                    _yrs = sorted(_ns["trigger_date"].dt.year.dropna().unique().astype(int), reverse=True)
-                    _yr = st.selectbox("Year", _yrs, index=0, key="ns_year")
-                with c2:
+                # ---- banner: anything new in the last 7 days ----
+                _recent_cut = pd.Timestamp.now().normalize() - pd.Timedelta(days=7)
+                _recent = _ns[_ns["trigger_date"] >= _recent_cut]
+                if len(_recent):
+                    _rn = int((~_recent["reached_out"]).sum())
+                    if _rn:
+                        st.warning(f"⚠️ **{len(_recent)} new trigger(s) in the last 7 days** "
+                                   f"— {_rn} with no outreach logged yet.")
+                    else:
+                        st.success(f"✅ {len(_recent)} new trigger(s) in the last 7 days, "
+                                   f"all with outreach logged.")
+                else:
+                    st.success("✅ No new triggers in the last 7 days.")
+
+                # ---- filters ----
+                _min_d = _ns["trigger_date"].min().date()
+                _max_d = _ns["trigger_date"].max().date()
+                _default_start = max(_min_d, (pd.Timestamp(_max_d) - pd.Timedelta(days=90)).date())
+
+                f1, f2 = st.columns([1.1, 1.9])
+                with f1:
+                    _rng = st.date_input("Date range", value=(_default_start, _max_d),
+                                         min_value=_min_d, max_value=_max_d, key="ns_range")
+                with f2:
+                    _tutors = sorted(_ns["tutor"].dropna().unique().tolist())
+                    _pick = st.multiselect("Tutors (blank = all)", _tutors, default=[], key="ns_tutors")
+
+                if isinstance(_rng, (list, tuple)) and len(_rng) == 2:
+                    _d0, _d1 = _rng
+                else:
+                    _d0, _d1 = (_rng, _max_d) if not isinstance(_rng, (list, tuple)) else (_rng[0], _max_d)
+
+                g1, g2 = st.columns([1, 1.4])
+                with g1:
                     _tt = st.selectbox("Trigger", ["All", "2 consecutive", "3 in 30 days"],
                                        index=0, key="ns_type")
-                with c3:
-                    _oc = st.radio("Outreach", ["All", "No outreach logged", "Reached out"],
+                with g2:
+                    _oc = st.radio("Outreach", ["All", "No outreach logged", "Any outreach"],
                                    horizontal=True, key="ns_outreach")
 
-                _v = _ns[_ns["trigger_date"].dt.year == _yr]
+                _v = _ns[(_ns["trigger_date"].dt.date >= _d0) & (_ns["trigger_date"].dt.date <= _d1)]
+                if _pick:
+                    _v = _v[_v["tutor"].isin(_pick)]
+                _base = _v.copy()
                 if _tt != "All":
                     _v = _v[_v["trigger_type"] == _tt]
                 if _oc == "No outreach logged":
-                    _v = _v[_v["tutor_reached_out"] == 0]
-                elif _oc == "Reached out":
-                    _v = _v[_v["tutor_reached_out"] == 1]
+                    _v = _v[~_v["reached_out"]]
+                elif _oc == "Any outreach":
+                    _v = _v[_v["reached_out"]]
 
-                _base = _ns[_ns["trigger_date"].dt.year == _yr]
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric("Triggers", f"{len(_base):,}")
                 m2.metric("Students", f"{_base['student'].nunique():,}")
                 m3.metric("Tutors", f"{_base['tutor'].nunique():,}")
-                m4.metric("No outreach logged", f"{int((_base['tutor_reached_out'] == 0).sum()):,}")
+                m4.metric("No outreach logged", f"{int((~_base['reached_out']).sum()):,}")
 
                 if _v.empty:
                     st.info("Nothing matches those filters.")
                 else:
                     _t = _v.sort_values("trigger_date", ascending=False).copy()
                     _t["Date"] = _t["trigger_date"].dt.strftime("%b %d, %Y")
-                    _t["Outreach"] = _t["tutor_reached_out"].map({1: "Yes", 0: "No"})
+                    _t["Outreach"] = _t["outreach_types"].replace("", "— none —")
+                    _t["Days"] = _t["days_to_outreach"].apply(
+                        lambda x: "" if pd.isna(x) else f"{int(x)}")
                     st.markdown(f"### {len(_t):,} trigger(s)")
                     st.dataframe(
                         _t[["Date", "student", "tutor", "trigger_type",
-                            "missed_last_30d", "Outreach"]]
+                            "missed_last_30d", "Outreach", "Days"]]
                           .rename(columns={"student": "Student", "tutor": "Tutor",
                                            "trigger_type": "Trigger",
-                                           "missed_last_30d": "Missed in 30d"}),
+                                           "missed_last_30d": "Missed in 30d",
+                                           "Days": "Days to Outreach"}),
                         use_container_width=True, hide_index=True, height=460)
+
+                    with st.expander("What outreach followed these triggers?", expanded=False):
+                        _kinds = (_v["outreach_types"].replace("", "— none —")
+                                    .value_counts().reset_index())
+                        _kinds.columns = ["Outreach logged", "Triggers"]
+                        st.dataframe(_kinds, use_container_width=True, hide_index=True)
 
                     _by_t = (_v.groupby("tutor")
                                .agg(triggers=("trigger_type", "size"),
                                     students=("student", "nunique"),
-                                    no_outreach=("tutor_reached_out", lambda x: int((x == 0).sum())))
+                                    no_outreach=("reached_out", lambda x: int((~x).sum())))
                                .reset_index().sort_values("triggers", ascending=False))
                     with st.expander(f"By tutor ({len(_by_t)} tutors)", expanded=False):
                         st.dataframe(_by_t.rename(columns={"tutor": "Tutor", "triggers": "Triggers",
@@ -10420,14 +10477,14 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
 
                     st.download_button(
                         "⬇️ Download (CSV)",
-                        _t[["Date", "student", "tutor", "trigger_type",
-                            "missed_last_30d", "Outreach"]].to_csv(index=False).encode("utf-8"),
-                        file_name=f"repeat_no_shows_{_yr}.csv", mime="text/csv", key="ns_dl")
+                        _t[["Date", "student", "tutor", "trigger_type", "missed_last_30d",
+                            "Outreach", "Days"]].to_csv(index=False).encode("utf-8"),
+                        file_name=f"repeat_no_shows_{_d0}_{_d1}.csv", mime="text/csv", key="ns_dl")
 
                 st.caption(
-                    "Outreach counts a Parent or Progress Update logged in Orbit by that tutor "
-                    "on that course within 7 days. Email sent outside Orbit is not visible, so "
-                    "the outreach figure is a floor."
+                    "Outreach counts Parent Updates, Progress Updates, General Outreach, emails "
+                    "and notes logged in Orbit by that tutor on that course within 7 days. "
+                    "Email sent outside Orbit is not visible, so this is a floor."
                 )
 
     if page == "📆 9-Month Availability":

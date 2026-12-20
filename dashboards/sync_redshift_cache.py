@@ -581,21 +581,34 @@ QUERIES = {
         all_trig AS (
             SELECT * FROM consec UNION ALL SELECT * FROM three_in_30
         ),
+        trig_enriched AS (
+            SELECT t.*,
+                   (SELECT COUNT(DISTINCT m.session_id) FROM missed m
+                     WHERE m.student_id = t.student_id
+                       AND m.session_date <= t.trigger_date
+                       AND m.session_date >= DATEADD(day, -30, t.trigger_date)
+                   ) AS missed_last_30d
+            FROM all_trig t
+        ),
         deduped AS (
             SELECT *, ROW_NUMBER() OVER (
                         PARTITION BY student_id, tutor_id, trigger_type,
                                      DATE_TRUNC('month', trigger_date)
                         ORDER BY trigger_date) AS rn
-            FROM all_trig
+            FROM trig_enriched
         ),
         outreach AS (
+            -- Every logged contact kind, not just updates: we record WHICH kinds
+            -- followed the trigger so a routine Parent Update can be discounted
+            -- later without rebuilding this table.
             SELECT ca.employee_id,
                    COALESCE(s.course_id, ca.regarding_id) AS course_id,
-                   ca.created_at::date AS sent_date
+                   ca.created_at::date AS sent_date,
+                   COALESCE(NULLIF(ca.message_type,''),
+                            REPLACE(ca.type,'Contact::','')) AS outreach_kind
             FROM dw.contact_activities ca
             LEFT JOIN dw.sessions s ON s.id = ca.regarding_id AND ca.regarding_type = 'Session'
-            WHERE ca.type = 'Contact::Message'
-              AND ca.message_type IN ('Parent Update','Progress Update')
+            WHERE ca.type IN ('Contact::Message','Contact::Email','Contact::Note')
               AND ca.regarding_type IN ('Session','Course')
               AND ca.created_at >= DATEADD(month, -16, CURRENT_DATE)
         )
@@ -605,20 +618,18 @@ QUERIES = {
                tu.first_name||' '||tu.last_name     AS tutor,
                fl_u.first_name||' '||fl_u.last_name AS faculty_leader,
                tms.name AS team,
-               (SELECT COUNT(DISTINCT m.session_id) FROM missed m
-                 WHERE m.student_id = d.student_id
-                   AND m.session_date <= d.trigger_date
-                   AND m.session_date >= DATEADD(day, -30, d.trigger_date)
-               ) AS missed_last_30d,
-               CASE WHEN EXISTS (
-                    SELECT 1 FROM outreach o
-                    WHERE o.employee_id = d.tutor_id
-                      AND o.course_id   = d.course_id
-                      AND o.sent_date  >= d.trigger_date
-                      AND o.sent_date  <= DATEADD(day, 7, d.trigger_date)
-               ) THEN 1 ELSE 0 END AS tutor_reached_out,
+               d.missed_last_30d,
+               COUNT(o.sent_date) AS outreach_count,
+               LISTAGG(DISTINCT o.outreach_kind, ', ')
+                    WITHIN GROUP (ORDER BY o.outreach_kind) AS outreach_types,
+               MIN(DATEDIFF(day, d.trigger_date, o.sent_date)) AS days_to_outreach,
                d.student_id, d.tutor_id, d.course_id
         FROM deduped d
+        LEFT JOIN outreach o
+               ON o.employee_id = d.tutor_id
+              AND o.course_id   = d.course_id
+              AND o.sent_date  >= d.trigger_date
+              AND o.sent_date  <= DATEADD(day, 7, d.trigger_date)
         LEFT JOIN dw.students st  ON st.id = d.student_id
         LEFT JOIN dw.users su     ON su.id = st.user_id
         LEFT JOIN dw.employees te ON te.id = d.tutor_id
@@ -628,6 +639,9 @@ QUERIES = {
         LEFT JOIN dw.employees fl_e   ON fl_e.id = tms.manager_id
         LEFT JOIN dw.users fl_u       ON fl_u.id = fl_e.user_id
         WHERE d.rn = 1
+        GROUP BY d.trigger_date, d.trigger_type, su.first_name, su.last_name,
+                 tu.first_name, tu.last_name, fl_u.first_name, fl_u.last_name, tms.name,
+                 d.missed_last_30d, d.student_id, d.tutor_id, d.course_id
         ORDER BY d.trigger_date DESC
         """
     ),
