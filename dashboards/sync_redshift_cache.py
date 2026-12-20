@@ -526,6 +526,111 @@ QUERIES = {
         ORDER BY tutor_name
         """
     ),
+    "noshow_triggers": (
+        "data/cache/noshow_triggers.csv",
+        """
+        -- Repeat no-show policy: after two consecutive missed sessions, or three
+        -- missed within 30 days, the tutor must contact the family and the
+        -- Academic Advisor.  Policy scope is Private / Academics / Back-Up Care
+        -- (School-Pay Private included).  A missed session is one where attendance
+        -- was taken and the student was not marked attended; sessions cancelled
+        -- with notice are deleted in Orbit and so never appear here.  Launched vs
+        -- not-launched is deliberately NOT used to split no-shows from late
+        -- cancels: tutors often launch anyway when a cancellation arrives too
+        -- late to process.
+        WITH policy_sessions AS (
+            SELECT en.enrollee_id    AS student_id,
+                   s.id              AS session_id,
+                   s.course_id,
+                   s.starts_at::date AS session_date,
+                   a.attended,
+                   s.supervisor_id   AS tutor_id
+            FROM dw.attendances a
+            JOIN dw.enrollments en ON en.id = a.enrollment_id
+            JOIN dw.sessions s     ON s.id  = a.session_id
+            JOIN dw.courses c      ON c.id  = s.course_id
+            JOIN dw.brands b       ON b.id  = c.brand_id
+            WHERE s.starts_at >= DATEADD(month, -15, CURRENT_DATE)
+              AND s.starts_at <  CURRENT_DATE
+              AND s.attendance_taken_at IS NOT NULL
+              AND b.name IN ('Private Tutoring','Academics','Back-Up Care Tutoring',
+                             'School-Pay Private Tutoring')
+        ),
+        seq AS (
+            SELECT ps.*,
+                   LAG(attended) OVER (PARTITION BY student_id
+                                       ORDER BY session_date, session_id) AS prev_attended
+            FROM policy_sessions ps
+        ),
+        missed AS (SELECT * FROM seq WHERE NOT attended),
+        consec AS (
+            SELECT student_id, session_date AS trigger_date, course_id, tutor_id,
+                   '2 consecutive' AS trigger_type
+            FROM seq WHERE NOT attended AND prev_attended = FALSE
+        ),
+        three_in_30 AS (
+            SELECT m1.student_id, m1.session_date AS trigger_date, m1.course_id, m1.tutor_id,
+                   '3 in 30 days' AS trigger_type
+            FROM missed m1
+            JOIN missed m2 ON m2.student_id = m1.student_id
+                 AND m2.session_date <= m1.session_date
+                 AND m2.session_date >= DATEADD(day, -30, m1.session_date)
+            GROUP BY m1.student_id, m1.session_date, m1.course_id, m1.tutor_id
+            HAVING COUNT(DISTINCT m2.session_id) >= 3
+        ),
+        all_trig AS (
+            SELECT * FROM consec UNION ALL SELECT * FROM three_in_30
+        ),
+        deduped AS (
+            SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY student_id, tutor_id, trigger_type,
+                                     DATE_TRUNC('month', trigger_date)
+                        ORDER BY trigger_date) AS rn
+            FROM all_trig
+        ),
+        outreach AS (
+            SELECT ca.employee_id,
+                   COALESCE(s.course_id, ca.regarding_id) AS course_id,
+                   ca.created_at::date AS sent_date
+            FROM dw.contact_activities ca
+            LEFT JOIN dw.sessions s ON s.id = ca.regarding_id AND ca.regarding_type = 'Session'
+            WHERE ca.type = 'Contact::Message'
+              AND ca.message_type IN ('Parent Update','Progress Update')
+              AND ca.regarding_type IN ('Session','Course')
+              AND ca.created_at >= DATEADD(month, -16, CURRENT_DATE)
+        )
+        SELECT d.trigger_date,
+               d.trigger_type,
+               su.first_name||' '||su.last_name     AS student,
+               tu.first_name||' '||tu.last_name     AS tutor,
+               fl_u.first_name||' '||fl_u.last_name AS faculty_leader,
+               tms.name AS team,
+               (SELECT COUNT(DISTINCT m.session_id) FROM missed m
+                 WHERE m.student_id = d.student_id
+                   AND m.session_date <= d.trigger_date
+                   AND m.session_date >= DATEADD(day, -30, d.trigger_date)
+               ) AS missed_last_30d,
+               CASE WHEN EXISTS (
+                    SELECT 1 FROM outreach o
+                    WHERE o.employee_id = d.tutor_id
+                      AND o.course_id   = d.course_id
+                      AND o.sent_date  >= d.trigger_date
+                      AND o.sent_date  <= DATEADD(day, 7, d.trigger_date)
+               ) THEN 1 ELSE 0 END AS tutor_reached_out,
+               d.student_id, d.tutor_id, d.course_id
+        FROM deduped d
+        LEFT JOIN dw.students st  ON st.id = d.student_id
+        LEFT JOIN dw.users su     ON su.id = st.user_id
+        LEFT JOIN dw.employees te ON te.id = d.tutor_id
+        LEFT JOIN dw.users tu     ON tu.id = te.user_id
+        LEFT JOIN dw.team_members tmm ON tmm.member_id = te.id AND tmm.member_type = 'Employee'
+        LEFT JOIN dw.teams tms        ON tms.id = tmm.team_id
+        LEFT JOIN dw.employees fl_e   ON fl_e.id = tms.manager_id
+        LEFT JOIN dw.users fl_u       ON fl_u.id = fl_e.user_id
+        WHERE d.rn = 1
+        ORDER BY d.trigger_date DESC
+        """
+    ),
 }
 
 def main():

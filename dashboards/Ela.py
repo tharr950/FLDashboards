@@ -1294,6 +1294,25 @@ def load_self_study(start_date, end_date, faculty_leader):
 
 
 @st.cache_data(ttl=3600)
+def load_noshow_triggers():
+    """Repeat no-show policy triggers, built by sync_redshift_cache.py.
+
+    A trigger is two consecutive missed sessions, or three within 30 days, for one
+    student, in the policy brands (Private / Academics / Back-Up Care / School-Pay
+    Private).  tutor_reached_out is TRUE when that tutor logged a Parent or Progress
+    Update on that course within 7 days of the trigger -- it cannot see email sent
+    outside Orbit, so treat it as a floor, not an exact compliance rate.
+    """
+    df = _gh_read_cache("data/cache/noshow_triggers.csv")
+    if df is None or df.empty:
+        return pd.DataFrame()
+    df["trigger_date"] = pd.to_datetime(df["trigger_date"], errors="coerce")
+    df["tutor_reached_out"] = pd.to_numeric(df["tutor_reached_out"], errors="coerce").fillna(0).astype(int)
+    df["missed_last_30d"] = pd.to_numeric(df["missed_last_30d"], errors="coerce")
+    return df
+
+
+@st.cache_data(ttl=3600)
 def load_featured_tutors():
     """Load currently featured tutors from Redshift."""
     conn = get_redshift_connection()
@@ -2779,6 +2798,7 @@ def render_app(config):
         "🌡️ Demand Heatmap",
         "🔁 Repurchases Report",
         "🎓 Self Study Hours",
+        "🚫 Repeat No-Shows",
         "📆 9-Month Availability",
         "🚫 Session Cancellation Patterns",
         "📋 Annual Reviews",
@@ -10327,6 +10347,88 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
                 _by.to_csv(index=False).encode("utf-8"),
                 file_name=f"self_study_by_tutor_{_ss_year}.csv", mime="text/csv",
                 key="ss_dl")
+
+    if page == "🚫 Repeat No-Shows":
+        st.markdown('<div class="main-title">🚫 Repeat No-Shows</div>',
+                    unsafe_allow_html=True)
+        st.caption(
+            "Repeat no-show policy: after two consecutive missed sessions, or three within "
+            "30 days, the tutor contacts the family and the Academic Advisor. Covers Private, "
+            "Academics, Back-Up Care and School-Pay Private. Sessions cancelled with notice "
+            "are removed in Orbit, so they are not counted here."
+        )
+
+        _ns_all = load_noshow_triggers()
+        if _ns_all.empty:
+            st.info("No no-show data available.")
+        else:
+            _ns = _ns_all[_ns_all["faculty_leader"] == faculty_leader_name].copy()
+            if _ns.empty:
+                st.info("No policy triggers for your team.")
+            else:
+                c1, c2, c3 = st.columns([1, 1, 1.2])
+                with c1:
+                    _yrs = sorted(_ns["trigger_date"].dt.year.dropna().unique().astype(int), reverse=True)
+                    _yr = st.selectbox("Year", _yrs, index=0, key="ns_year")
+                with c2:
+                    _tt = st.selectbox("Trigger", ["All", "2 consecutive", "3 in 30 days"],
+                                       index=0, key="ns_type")
+                with c3:
+                    _oc = st.radio("Outreach", ["All", "No outreach logged", "Reached out"],
+                                   horizontal=True, key="ns_outreach")
+
+                _v = _ns[_ns["trigger_date"].dt.year == _yr]
+                if _tt != "All":
+                    _v = _v[_v["trigger_type"] == _tt]
+                if _oc == "No outreach logged":
+                    _v = _v[_v["tutor_reached_out"] == 0]
+                elif _oc == "Reached out":
+                    _v = _v[_v["tutor_reached_out"] == 1]
+
+                _base = _ns[_ns["trigger_date"].dt.year == _yr]
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Triggers", f"{len(_base):,}")
+                m2.metric("Students", f"{_base['student'].nunique():,}")
+                m3.metric("Tutors", f"{_base['tutor'].nunique():,}")
+                m4.metric("No outreach logged", f"{int((_base['tutor_reached_out'] == 0).sum()):,}")
+
+                if _v.empty:
+                    st.info("Nothing matches those filters.")
+                else:
+                    _t = _v.sort_values("trigger_date", ascending=False).copy()
+                    _t["Date"] = _t["trigger_date"].dt.strftime("%b %d, %Y")
+                    _t["Outreach"] = _t["tutor_reached_out"].map({1: "Yes", 0: "No"})
+                    st.markdown(f"### {len(_t):,} trigger(s)")
+                    st.dataframe(
+                        _t[["Date", "student", "tutor", "trigger_type",
+                            "missed_last_30d", "Outreach"]]
+                          .rename(columns={"student": "Student", "tutor": "Tutor",
+                                           "trigger_type": "Trigger",
+                                           "missed_last_30d": "Missed in 30d"}),
+                        use_container_width=True, hide_index=True, height=460)
+
+                    _by_t = (_v.groupby("tutor")
+                               .agg(triggers=("trigger_type", "size"),
+                                    students=("student", "nunique"),
+                                    no_outreach=("tutor_reached_out", lambda x: int((x == 0).sum())))
+                               .reset_index().sort_values("triggers", ascending=False))
+                    with st.expander(f"By tutor ({len(_by_t)} tutors)", expanded=False):
+                        st.dataframe(_by_t.rename(columns={"tutor": "Tutor", "triggers": "Triggers",
+                                                           "students": "Students",
+                                                           "no_outreach": "No Outreach"}),
+                                     use_container_width=True, hide_index=True, height=360)
+
+                    st.download_button(
+                        "⬇️ Download (CSV)",
+                        _t[["Date", "student", "tutor", "trigger_type",
+                            "missed_last_30d", "Outreach"]].to_csv(index=False).encode("utf-8"),
+                        file_name=f"repeat_no_shows_{_yr}.csv", mime="text/csv", key="ns_dl")
+
+                st.caption(
+                    "Outreach counts a Parent or Progress Update logged in Orbit by that tutor "
+                    "on that course within 7 days. Email sent outside Orbit is not visible, so "
+                    "the outreach figure is a floor."
+                )
 
     if page == "📆 9-Month Availability":
         st.markdown('<div class="main-title">📆 9-Month Availability</div>', unsafe_allow_html=True)
