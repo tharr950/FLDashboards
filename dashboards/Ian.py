@@ -11390,10 +11390,26 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
                 _av_summary = _av_summary.merge(_rem_av, on=['tutor_id','session_date'], how='left')
                 _av_summary['blocks_remaining'] = _av_summary['blocks_remaining'].fillna(0).astype(int)
                 _av_summary['status'] = _av_summary['blocks_remaining'].apply(lambda x: '🔴 All Cleared' if x == 0 else '🟡 Partial')
-                # Add scheduled delivery hours for that week
-                _sched_hours['session_date'] = pd.to_datetime(_sched_hours['week_start']).dt.date
-                _av_summary = _av_summary.merge(_sched_hours[['tutor_id','session_date','scheduled_hours']],
-                                                on=['tutor_id','session_date'], how='left')
+                # Add scheduled delivery hours for that week.
+                # The removal date is any weekday, but scheduled_hours is keyed by the
+                # WEEK START (Sunday, per DATEADD(day,-1,DATE_TRUNC('week',...)) above).
+                # Merging the two date columns directly only matched removals that fell
+                # on a Sunday, so six days in seven showed 0 hours.  Map each removal
+                # date to its own Sunday first, then merge on that.
+                if not _sched_hours.empty:
+                    _av_summary['_week_start'] = (
+                        pd.to_datetime(_av_summary['session_date'])
+                          .dt.to_period('W-SAT').dt.start_time.dt.date)
+                    _sh = _sched_hours[['tutor_id','week_start','scheduled_hours']].copy()
+                    _sh['tutor_id'] = pd.to_numeric(_sh['tutor_id'], errors='coerce')
+                    _av_summary['tutor_id'] = pd.to_numeric(_av_summary['tutor_id'], errors='coerce')
+                    _av_summary = _av_summary.merge(
+                        _sh, left_on=['tutor_id','_week_start'],
+                        right_on=['tutor_id','week_start'], how='left')
+                    _av_summary = _av_summary.drop(columns=['_week_start','week_start'],
+                                                   errors='ignore')
+                else:
+                    _av_summary['scheduled_hours'] = 0
                 _av_summary['scheduled_hours'] = _av_summary['scheduled_hours'].fillna(0).round(1)
             else:
                 _av_summary = pd.DataFrame()
