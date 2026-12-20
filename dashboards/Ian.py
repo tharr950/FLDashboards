@@ -1244,6 +1244,54 @@ def load_tutor_cert_category():
 
 
 @st.cache_data(ttl=3600)
+def load_non_session_time(start_date, end_date):
+    """Non-session work tutors have logged, from dw.payroll_items joined to dw.events.
+
+    quantity is hours: rate * quantity equals pay, and quantity * 60 equals the
+    event duration in minutes. Company-wide with the faculty leader on each row --
+    this report is shared across all FLs, not scoped to one team. Tutors with no
+    current team come back with a blank team and faculty leader.
+    """
+    conn = get_redshift_connection()
+    query = """
+        SELECT u.first_name||' '||u.last_name       AS tutor,
+               fl_u.first_name||' '||fl_u.last_name AS faculty_leader,
+               tms.name                             AS team,
+               tiers.name                           AS tier,
+               pi.pay_type,
+               ev.starts_at::date                   AS logged_on,
+               pi.quantity                          AS hours,
+               pi.rate,
+               pi.pay,
+               ev.details
+        FROM dw.payroll_items pi
+        JOIN dw.events ev     ON ev.id = pi.link_id AND pi.link_type = 'Event'
+        JOIN dw.employees e   ON e.id = pi.employee_id
+        JOIN dw.users u       ON u.id = e.user_id
+        LEFT JOIN dw.tiers    ON tiers.id = e.tier_id
+        LEFT JOIN dw.team_members tmm ON tmm.member_id = e.id AND tmm.member_type = 'Employee'
+        LEFT JOIN dw.teams tms        ON tms.id = tmm.team_id
+        LEFT JOIN dw.employees fl_e   ON fl_e.id = tms.manager_id
+        LEFT JOIN dw.users fl_u       ON fl_u.id = fl_e.user_id
+        WHERE ev.starts_at >= %(start)s
+          AND ev.starts_at <  %(end)s
+        ORDER BY ev.starts_at DESC
+    """
+    try:
+        df = pd.read_sql(query, conn, params={"start": str(start_date), "end": str(end_date)})
+        conn.close()
+        for c in ("hours", "rate", "pay"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df["logged_on"] = pd.to_datetime(df["logged_on"], errors="coerce")
+        return df
+    except Exception as e:
+        try: conn.close()
+        except Exception: pass
+        st.error(f"Non-session time data unavailable: {e}")
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=3600)
 def load_featured_tutors():
     """Load currently featured tutors from Redshift."""
     conn = get_redshift_connection()
@@ -2728,6 +2776,7 @@ def render_app(config):
         "📅 30-Min Availability",
         "🌡️ Demand Heatmap",
         "🔁 Repurchases Report",
+        "🎓 Self Study & Non-Session Time",
         "📆 9-Month Availability",
         "🚫 Session Cancellation Patterns",
         "📋 Annual Reviews",
@@ -10197,6 +10246,102 @@ Each progress update sent by a tutor is automatically scored across 4 dimensions
     # ─────────────────────────────────────────────
     # PAGE: 9-MONTH AVAILABILITY
     # ─────────────────────────────────────────────
+    if page == "🎓 Self Study & Non-Session Time":
+        st.markdown('<div class="main-title">🎓 Self Study & Non-Session Time</div>',
+                    unsafe_allow_html=True)
+        st.caption(
+            "Non-session work tutors have logged, company-wide with the faculty leader on "
+            "each row. Hours come from dw.payroll_items joined to the linked event — rate × "
+            "hours equals pay, and the hours match the event duration. Training only appears "
+            "once attendance has been taken."
+        )
+
+        _ss_c1, _ss_c2, _ss_c3 = st.columns([1, 1, 1.4])
+        with _ss_c1:
+            _ss_year = st.selectbox("Year", [2026, 2025], index=0, key="ss_year")
+        _ss_start = pd.Timestamp(f"{_ss_year}-01-01")
+        _ss_end   = pd.Timestamp(f"{_ss_year + 1}-01-01")
+
+        _ss_raw = load_non_session_time(_ss_start.date(), _ss_end.date())
+        if _ss_raw.empty:
+            st.info("No non-session time logged in this period.")
+        else:
+            _types = sorted(_ss_raw["pay_type"].dropna().unique().tolist())
+            _default = ["Self Study"] if "Self Study" in _types else _types
+            with _ss_c2:
+                _ss_types = st.multiselect("Pay type", _types, default=_default, key="ss_types")
+            with _ss_c3:
+                _ss_allow = st.number_input(
+                    "Annual allowance per tutor (hours, 0 = off)",
+                    min_value=0.0, max_value=200.0, value=0.0, step=1.0, key="ss_allow",
+                    help="Not stored in Orbit. Enter the policy figure to show hours remaining.")
+
+            _ss = _ss_raw[_ss_raw["pay_type"].isin(_ss_types)].copy() if _ss_types else _ss_raw.iloc[0:0]
+            if _ss.empty:
+                st.info("No rows for the selected pay types.")
+            else:
+                _ss["faculty_leader"] = _ss["faculty_leader"].fillna("— no team —")
+                _ss["team"] = _ss["team"].fillna("— no team —")
+                _ss["tier"] = _ss["tier"].fillna("—")
+
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Total hours", f"{_ss['hours'].sum():,.1f}")
+                m2.metric("Tutors logging", f"{_ss['tutor'].nunique():,}")
+                m3.metric("Entries", f"{len(_ss):,}")
+                m4.metric("Avg hours per tutor",
+                          f"{_ss['hours'].sum() / max(_ss['tutor'].nunique(), 1):.1f}")
+
+                _by = (_ss.groupby(["tutor", "faculty_leader", "team", "tier"], dropna=False)
+                          .agg(hours=("hours", "sum"), entries=("hours", "size"),
+                               last_logged=("logged_on", "max"))
+                          .reset_index().sort_values("hours", ascending=False))
+                if _ss_allow > 0:
+                    _by["remaining"] = (_ss_allow - _by["hours"]).round(1)
+                _by["hours"] = _by["hours"].round(1)
+                _by["last_logged"] = pd.to_datetime(_by["last_logged"]).dt.strftime("%b %d, %Y")
+
+                _fl_opts = ["All faculty leaders"] + sorted(_by["faculty_leader"].unique().tolist())
+                _ss_fl = st.selectbox("Faculty leader", _fl_opts, index=0, key="ss_fl")
+                _by_view = _by if _ss_fl == "All faculty leaders" else _by[_by["faculty_leader"] == _ss_fl]
+
+                st.markdown(f"### Hours by tutor ({len(_by_view)} tutors)")
+                _cols = {"tutor": "Tutor", "faculty_leader": "Faculty Leader", "team": "Team",
+                         "tier": "Tier", "hours": "Hours", "entries": "Entries",
+                         "last_logged": "Last Logged"}
+                if _ss_allow > 0:
+                    _cols["remaining"] = "Hours Remaining"
+                st.dataframe(_by_view.rename(columns=_cols)[list(_cols.values())],
+                             use_container_width=True, hide_index=True, height=420)
+
+                _mon = (_ss.assign(month=_ss["logged_on"].dt.to_period("M").dt.to_timestamp())
+                           .groupby("month")["hours"].sum().reset_index())
+                if len(_mon) > 1:
+                    fig_ss = px.bar(_mon, x="month", y="hours",
+                                    title=f"Hours logged by month — {_ss_year}",
+                                    color_discrete_sequence=["#7b2d8b"])
+                    fig_ss.update_layout(height=280, xaxis_title="", yaxis_title="Hours",
+                                         margin=dict(l=20, r=20, t=40, b=20),
+                                         title=dict(x=0.5, xanchor="center"))
+                    st.plotly_chart(fig_ss, use_container_width=True)
+
+                with st.expander(f"Every entry ({len(_ss):,} rows)", expanded=False):
+                    _det = _ss.sort_values("logged_on", ascending=False).copy()
+                    _det["logged_on"] = _det["logged_on"].dt.strftime("%b %d, %Y")
+                    _det["hours"] = _det["hours"].round(2)
+                    st.dataframe(
+                        _det[["logged_on", "tutor", "faculty_leader", "pay_type", "hours", "details"]]
+                            .rename(columns={"logged_on": "Date", "tutor": "Tutor",
+                                             "faculty_leader": "Faculty Leader",
+                                             "pay_type": "Pay Type", "hours": "Hours",
+                                             "details": "Details"}),
+                        use_container_width=True, hide_index=True, height=400)
+
+                st.download_button(
+                    "⬇️ Download by-tutor summary (CSV)",
+                    _by.to_csv(index=False).encode("utf-8"),
+                    file_name=f"self_study_by_tutor_{_ss_year}.csv", mime="text/csv",
+                    key="ss_dl")
+
     if page == "📆 9-Month Availability":
         st.markdown('<div class="main-title">📆 9-Month Availability</div>', unsafe_allow_html=True)
         st.caption("Tutors are expected to post recurring availability roughly 9 months out, "
