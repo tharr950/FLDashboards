@@ -635,6 +635,12 @@ def run() -> pd.DataFrame:
                         _retry_driver = build_driver()
                         login(_retry_driver)
                     log.warning(f"[Retry] Course {_cid} — {_tname} still failed: {_re}")
+        except Exception as _retry_exc:
+            # The retry pass is best-effort. Losing it costs us a handful of
+            # re-scrapes; letting it raise discards the entire completed run,
+            # which is what happened on 2026-12-20 (browser died in login()
+            # and 2,700 scraped courses were never saved).
+            log.warning(f"Retry pass aborted ({_retry_exc}) — keeping main scrape results")
         finally:
             try: _retry_driver.quit()
             except: pass
